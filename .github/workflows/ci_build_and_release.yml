@@ -274,10 +274,11 @@ jobs:
             exit 0
           }
           $exists = $false
-          try {
-            $assets = gh release view tdlib-cache --json assets -q ".assets[].name" 2>$null
-            if ($assets -and ($assets -contains $assetName)) { $exists = $true }
-          } catch {}
+          $assets = gh release view tdlib-cache --json assets -q ".assets[].name" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $assets -and ($assets -contains $assetName)) {
+            $exists = $true
+          }
+          $global:LASTEXITCODE = 0
           if ($exists) {
             echo "hit=true" >> $env:GITHUB_OUTPUT
             Write-Host "[PERMANENT CACHE HIT] Found $assetName in GitHub Release tdlib-cache (0 min TDLib compile)!"
@@ -285,6 +286,7 @@ jobs:
             echo "hit=false" >> $env:GITHUB_OUTPUT
             Write-Host "[PERMANENT CACHE MISS] Will compile Fair-Share 32 MiB tdjson.dll once and store permanently in tdlib-cache."
           }
+          exit 0
 
       - name: Restore vcpkg & CMake incremental cache (only on cache miss)
         if: steps.check_cache.outputs.hit != 'true'
@@ -340,8 +342,9 @@ jobs:
           }
           Get-ChildItem $stage
           Compress-Archive -Path "$stage\*" -DestinationPath $env:ASSET_NAME -Force
-          $relExists = $true
-          try { gh release view tdlib-cache 2>$null | Out-Null } catch { $relExists = $false }
+          gh release view tdlib-cache 2>$null | Out-Null
+          $relExists = ($LASTEXITCODE -eq 0)
+          $global:LASTEXITCODE = 0
           if (-not $relExists) {
             gh release create tdlib-cache $env:ASSET_NAME `
               --prerelease `
@@ -465,8 +468,9 @@ jobs:
             $shaLine,
             '```'
           ) -join "`n"
-          $relExists = $true
-          try { gh release view $env:TAG 2>$null | Out-Null } catch { $relExists = $false }
+          gh release view $env:TAG 2>$null | Out-Null
+          $relExists = ($LASTEXITCODE -eq 0)
+          $global:LASTEXITCODE = 0
           if ($relExists) {
             gh release upload $env:TAG @assets --clobber
             gh release edit $env:TAG --title "TeleStream Bot $($env:TAG) (Fair-Share 32 MiB Win64)" --notes $notes --latest
