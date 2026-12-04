@@ -139,7 +139,7 @@ def main():
         log(f"[FEATURE 2 PASS] Control Room / ({len(body)} bytes) & live APIs HTTP 200: {checked_apis}")
 
         # Capture Screenshot 1: Main Control Room UI
-        capture_shot(browser, "http://127.0.0.1:18099/", root / "ci_shot_01_control_room.png", log)
+        capture_shot(browser, "http://127.0.0.1:18099/ui", root / "ci_shot_01_control_room.png", log)
 
         # 3. Verify Fair-Share 32 MiB 8-File Simultaneous Upload + Strict Batch-of-8 Barrier
         res = http_json(
@@ -169,8 +169,8 @@ def main():
         log("[FEATURE 3 PASS] Fair-Share 32 MiB 8/8 simultaneous equal-speed & strict Batch-of-8 barrier")
 
         # Capture Screenshot 2: Live Upload Queue telemetry view & Screenshot 3: Watch Player view
-        capture_shot(browser, "http://127.0.0.1:18099/?tab=channel", root / "ci_shot_02_upload_queue_live.png", log)
-        capture_shot(browser, "http://127.0.0.1:18099/?tab=settings", root / "ci_shot_03_settings_view.png", log)
+        capture_shot(browser, "http://127.0.0.1:18099/ui?tab=channel", root / "ci_shot_02_upload_queue_live.png", log)
+        capture_shot(browser, "http://127.0.0.1:18099/ui?tab=settings", root / "ci_shot_03_settings_view.png", log)
 
         # Wait for all 16/16 items to finish
         t_end = time.time() + 45
