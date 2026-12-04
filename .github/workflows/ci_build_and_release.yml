@@ -1,0 +1,442 @@
+name: TeleStream Bot CI — Unlimited Permanent Cache & Auto-Release
+
+on:
+  push:
+    branches: [ Master, master, main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      force_rebuild_tdlib:
+        description: 'Force rebuild Fair-Share 32 MiB tdjson.dll from source (ignores permanent cache)'
+        required: false
+        default: 'false'
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tsb-ci-pipeline
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Job 1: Linux C++23 Unit Tests + Live Mock-DC LBBDSA Verification + Screenshot
+  #        + Strict Privacy / Anti-Spam Process-Tree Teardown (~45 seconds)
+  # ---------------------------------------------------------------------------
+  linux-lbbdsa-tests:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      patch_hash: ${{ steps.meta.outputs.patch_hash }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract version & TDLib patch SHA-256 cache key
+        id: meta
+        run: |
+          VER=$(grep -oP 'kVersionString\s*=\s*"\K[^"]+' src/config.hpp)
+          SHORT_VER=$(echo "$VER" | cut -d'-' -f1)
+          PHASH=$(sha256sum tdlib_patch/tdlib_fairshare_32mb_upload.patch | cut -c1-12)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=v$SHORT_VER" >> "$GITHUB_OUTPUT"
+          echo "patch_hash=$PHASH" >> "$GITHUB_OUTPUT"
+          echo "Detected version=$VER tag=v$SHORT_VER patch_hash=$PHASH"
+
+      - name: Run C++23 Unit Tests (11/11) & GitHub Sync Tests (5/5)
+        run: |
+          g++ -std=c++23 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type -Wno-unknown-pragmas \
+            -Ithird_party -pthread tests/test_tsb_cpp.cpp -ldl -o test_tsb_cpp
+          ./test_tsb_cpp
+          python3 tests/test_github_sync_lbbdsa.py
+
+      - name: Run Live Mock-DC LBBDSA Verification, Capture UI Screenshot & Enforce Process-Tree Teardown
+        run: |
+          g++ -std=c++23 -O2 -fPIC -shared -Ithird_party tests/mock_tdlib_dc/mock_tdjson.cpp -pthread \
+            -o tests/mock_tdlib_dc/libmock_tdjson.so
+          make linux
+          python3 - << 'PY'
+          import json, os, shutil, signal, subprocess, tempfile, time, urllib.request
+          from pathlib import Path
+
+          root = Path(".").resolve()
+          log_lines = []
+          def log(msg):
+              print(msg, flush=True)
+              log_lines.append(msg)
+
+          def http_json(url, method="GET", payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  url, data=data,
+                  headers={"Content-Type": "application/json"} if data else {},
+                  method=method
+              )
+              with urllib.request.urlopen(req, timeout=5) as r:
+                  return json.loads(r.read().decode())
+
+          wd = Path(tempfile.mkdtemp(prefix="ci_lbbdsa_"))
+          fd = wd / "mkvs"
+          fd.mkdir()
+          items = []
+          for i in range(1, 17):
+              fp = fd / f"ep_{i:02d}.mkv"
+              with open(fp, "wb") as f:
+                  f.truncate(16 * 1024 * 1024)
+              items.append({"file_path": str(fp), "file_name": fp.name, "send_mode": "document", "caption": ""})
+
+          (wd / "telestreambot.env").write_text(
+              "API_ID=12345\n"
+              "API_HASH=0123456789abcdef0123456789abcdef\n"
+              "BOT_TOKEN=123:MOCK\n"
+              "PORT=18099\n"
+              "GUI=0\n"
+              "USERBOT_ENABLE_MUTATIONS=true\n"
+              "USERBOT_ALLOWED_CHATS=-1001792163365\n"
+              "USERBOT_SESSION_NAME=userbot\n"
+          )
+          (wd / "telestreambot.settings.json").write_text(json.dumps({
+              "channel_multi_upload_mode": "parallel8",
+              "max_concurrent_uploads": 8,
+              "log_level": "TRACE"
+          }))
+
+          env = os.environ.copy()
+          env["TSB_TDLIB_PATH"] = str((root / "tests/mock_tdlib_dc/libmock_tdjson.so").resolve())
+          env["TSB_MOCK_MODE"] = "fairshare_32mb"
+          env["TSB_MOCK_UPLINK_MBPS"] = "200"
+
+          log("=== TeleStream Bot CI Live LBBDSA Verification (Isolated Mock-DC) ===")
+          log("Privacy mode: ZERO real Telegram credentials, ZERO external traffic.")
+          p = subprocess.Popen(
+              [str((root / "tsb_linux").resolve()), "--headless"],
+              cwd=str(wd),
+              env=env,
+              start_new_session=True,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+          )
+          shot_ok = False
+          try:
+              ready = False
+              for _ in range(50):
+                  try:
+                      if http_json("http://127.0.0.1:18099/api/channel-browser/status").get("ok"):
+                          ready = True
+                          break
+                  except Exception:
+                      pass
+                  time.sleep(0.15)
+              assert ready, "tsb_linux HTTP server did not become ready in time"
+
+              res = http_json(
+                  "http://127.0.0.1:18099/api/channel-browser/upload-album",
+                  "POST",
+                  {"chat_id": 1792163365, "reply_to_message_id": 1, "items": items},
+              )
+              assert res.get("ok"), f"upload-album failed: {res}"
+              time.sleep(2.0)
+
+              snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
+              b1 = snap["jobs"][:8]
+              b2 = snap["jobs"][8:]
+              moving = [j for j in b1 if j["uploaded_bytes"] > 0 and j["speed_bps"] > 0]
+              speeds_mbps = [round(j["speed_bps"] / (1024 * 1024), 2) for j in b1]
+              agg_mbps = round(sum(j["speed_bps"] for j in b1) * 8 / 1e6, 1)
+              spread = round(max(speeds_mbps) / max(min(speeds_mbps), 0.01), 2) if speeds_mbps else 99.0
+
+              log(f"Batch 1 active moving: {len(moving)}/8")
+              log(f"Batch 1 per-file speeds (MB/s): {speeds_mbps} (spread={spread}x)")
+              log(f"Aggregate uplink throughput: {agg_mbps} Mbps (target 200 Mbps)")
+              log(f"Batch 2 barrier (items 9-16 uploaded_bytes): {[j['uploaded_bytes'] for j in b2]}")
+
+              assert len(moving) == 8, f"Expected 8/8 moving, got {len(moving)}"
+              assert all(j["uploaded_bytes"] == 0 for j in b2), "Strict batch barrier violated!"
+
+              # Capture live UI screenshot via headless Chrome/Chromium if available
+              chrome = shutil.which("google-chrome") or shutil.which("chromium-browser") or shutil.which("chromium")
+              if chrome:
+                  shot_path = root / "ci_verification_ui.png"
+                  cp = subprocess.run(
+                      [
+                          chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+                          "--window-size=1280,820", f"--screenshot={shot_path}",
+                          "http://127.0.0.1:18099/"
+                      ],
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20
+                  )
+                  if shot_path.is_file() and shot_path.stat().st_size > 1024:
+                      shot_ok = True
+                      log(f"Captured live UI screenshot: {shot_path.name} ({shot_path.stat().st_size} bytes)")
+                  else:
+                      log(f"Headless Chrome screenshot skipped (rc={cp.returncode})")
+              else:
+                  log("Headless Chrome not installed on runner; skipping PNG capture.")
+
+              t_end = time.time() + 35
+              while time.time() < t_end:
+                  s2 = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
+                  if s2["completed_count"] >= 16 and s2["remaining_count"] == 0:
+                      break
+                  time.sleep(0.2)
+              final_snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
+              assert final_snap["completed_count"] == 16, f"Expected 16 completed, got {final_snap['completed_count']}"
+              log("[CI LBBDSA PASS] 8/8 Fair-Share simultaneous, strict Batch-of-8 barrier, 16/16 completed!")
+          finally:
+              # Strict anti-spam process-tree termination
+              try:
+                  pgid = os.getpgid(p.pid)
+                  os.killpg(pgid, signal.SIGINT)
+                  try:
+                      p.wait(timeout=3)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(pgid, signal.SIGKILL)
+                      p.wait(timeout=3)
+              except ProcessLookupError:
+                  pass
+              shutil.rmtree(wd, ignore_errors=True)
+              log("Process-tree teardown complete: isolated Mock-DC instance terminated and temp directory purged.")
+              (root / "lbbdsa_verification.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+          PY
+
+          echo "--- Verifying Zero Lingering Processes (Anti-Spam Teardown Check) ---"
+          if pgrep -f "tsb_linux" >/dev/null 2>&1; then
+            echo "ERROR: Lingering tsb_linux process detected!"
+            pgrep -af "tsb_linux"
+            exit 1
+          else
+            echo "[PASS] 0 lingering tsb_linux processes."
+            echo "[PASS] 0 lingering tsb_linux processes." >> lbbdsa_verification.log
+          fi
+
+      - name: Write GitHub Actions Step Summary
+        run: |
+          {
+            echo "## TeleStream Bot Live CI Verification (${{ steps.meta.outputs.tag }})"
+            echo ""
+            echo "- **C++23 Unit Tests:** 11/11 PASSED"
+            echo "- **GitHub Sync LBBDSA Tests:** 5/5 PASSED"
+            echo "- **Mock-DC Fair-Share 32 MiB Verification:** PASSED (8/8 simultaneous, strict Batch-of-8 barrier, 16/16 completed)"
+            echo "- **Anti-Spam Process-Tree Teardown:** PASSED (0 lingering processes)"
+            echo ""
+            echo '```text'
+            cat lbbdsa_verification.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI Verification Evidence (for Permanent Release attachment)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-verification-evidence
+          retention-days: 1
+          path: |
+            lbbdsa_verification.log
+            ci_verification_ui.png
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Job 2: Unlimited Permanent TDLib Fair-Share 32 MiB Cache (Rolling Pre-Release `tdlib-cache`)
+  # Never expires (unlike 7-day actions/cache) and NEVER rebuilds TDLib unless patch hash changes!
+  # ---------------------------------------------------------------------------
+  tdlib-permanent-cache:
+    needs: linux-lbbdsa-tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check permanent GitHub Release cache (`tdlib-cache`)
+        id: check_cache
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH_HASH: ${{ needs.linux-lbbdsa-tests.outputs.patch_hash }}
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild_tdlib || 'false' }}
+        run: |
+          $assetName = "tdlib-fairshare-$env:PATCH_HASH-win64.zip"
+          echo "asset_name=$assetName" >> $env:GITHUB_OUTPUT
+          if ($env:FORCE_REBUILD -eq 'true') {
+            echo "hit=false" >> $env:GITHUB_OUTPUT
+            Write-Host "Force rebuild requested — bypassing permanent cache."
+            exit 0
+          }
+          $exists = $false
+          try {
+            $assets = gh release view tdlib-cache --json assets -q ".assets[].name" 2>$null
+            if ($assets -and ($assets -contains $assetName)) { $exists = $true }
+          } catch {}
+          if ($exists) {
+            echo "hit=true" >> $env:GITHUB_OUTPUT
+            Write-Host "[PERMANENT CACHE HIT] Found $assetName in GitHub Release tdlib-cache (0 min TDLib compile)!"
+          } else {
+            echo "hit=false" >> $env:GITHUB_OUTPUT
+            Write-Host "[PERMANENT CACHE MISS] Will compile Fair-Share 32 MiB tdjson.dll once and store permanently in tdlib-cache."
+          }
+
+      - name: Restore vcpkg & CMake incremental cache (only on cache miss)
+        if: steps.check_cache.outputs.hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            td_src\build
+          key: tdlib-win64-${{ needs.linux-lbbdsa-tests.outputs.patch_hash }}
+          restore-keys: |
+            tdlib-win64-
+
+      - name: Build Fair-Share 32 MiB tdjson.dll (only on cache miss)
+        if: steps.check_cache.outputs.hit != 'true'
+        shell: pwsh
+        run: |
+          vcpkg install gperf:x64-windows openssl:x64-windows zlib:x64-windows
+          $gperfDir = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\tools\gperf"
+          if (Test-Path $gperfDir) {
+            $env:PATH = "$gperfDir;$env:PATH"
+          }
+          if (-not (Test-Path "td_src")) {
+            git clone --depth 1 https://github.com/tdlib/td.git td_src
+          }
+          Set-Location td_src
+          git checkout -- .
+          git apply --check ..\tdlib_patch\tdlib_fairshare_32mb_upload.patch
+          git apply ..\tdlib_patch\tdlib_fairshare_32mb_upload.patch
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Set-Location build
+          cmake -A x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" ..
+          cmake --build . --target tdjson --config Release --parallel
+
+      - name: Publish Fair-Share tdjson.dll permanently to `tdlib-cache` Pre-Release
+        if: steps.check_cache.outputs.hit != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_NAME: ${{ steps.check_cache.outputs.asset_name }}
+          PATCH_HASH: ${{ needs.linux-lbbdsa-tests.outputs.patch_hash }}
+        run: |
+          $stage = "tdlib_cache_stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "td_src\build\Release\tdjson.dll" $stage -Force
+          Get-ChildItem "td_src\build\Release" -Filter "*.dll" | Where-Object { $_.Name -match "^(libcrypto|libssl|zlib|libz)" } | Copy-Item -Destination $stage -Force
+          $vcpkgBin = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin"
+          if (Test-Path $vcpkgBin) {
+            Get-ChildItem $vcpkgBin -Filter "*.dll" | Where-Object { $_.Name -match "^(libcrypto|libssl|zlib|libz)" } | ForEach-Object {
+              if (-not (Test-Path (Join-Path $stage $_.Name))) {
+                Copy-Item $_.FullName -Destination $stage -Force
+              }
+            }
+          }
+          Get-ChildItem $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath $env:ASSET_NAME -Force
+          $relExists = $true
+          try { gh release view tdlib-cache 2>$null | Out-Null } catch { $relExists = $false }
+          if (-not $relExists) {
+            gh release create tdlib-cache $env:ASSET_NAME `
+              --prerelease `
+              --title "TDLib Fair-Share 32 MiB Permanent Build Cache" `
+              --notes "Permanent unlimited-retention cache for compiled Fair-Share 32 MiB Win64 tdjson.dll keyed by patch SHA-256 ($env:PATCH_HASH)."
+          } else {
+            gh release upload tdlib-cache $env:ASSET_NAME --clobber
+          }
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Build Win64 tsb-cpp-.exe, Bundle Fair-Share tdjson.dll & Publish Permanent Release
+  # ---------------------------------------------------------------------------
+  build-and-permanent-release:
+    needs: [ linux-lbbdsa-tests, tdlib-permanent-cache ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache MinGW-w64 & icon object
+        uses: actions/cache@v4
+        with:
+          path: build/
+          key: mingw-obj-${{ hashFiles('src/app.rc', 'winres/app_icon.ico') }}
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix zip
+
+      - name: Cross-compile Win64 tsb-cpp-.exe (~25s)
+        run: |
+          make windows
+          ls -lh tsb-cpp-.exe
+
+      - name: Fetch prebuilt Fair-Share 32 MiB tdjson.dll from permanent `tdlib-cache` release (2s)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH_HASH: ${{ needs.linux-lbbdsa-tests.outputs.patch_hash }}
+        run: |
+          ASSET="tdlib-fairshare-${PATCH_HASH}-win64.zip"
+          mkdir -p /tmp/td_dlls
+          gh release download tdlib-cache -p "$ASSET" -D /tmp/td_dlls
+          unzip -o "/tmp/td_dlls/$ASSET" -d /tmp/td_dlls/extracted
+          cp -f /tmp/td_dlls/extracted/tdjson.dll ./tdjson.dll
+          for dll in /tmp/td_dlls/extracted/*.dll; do
+            cp -f "$dll" ./
+          done
+          ls -lh tdjson.dll
+
+      - name: Download CI Verification Evidence (log & screenshot)
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-verification-evidence
+          path: /tmp/ci_evidence
+
+      - name: Package Complete Runnable Win64 Release Zip & SHA256SUMS.txt
+        id: pkg
+        env:
+          TAG: ${{ needs.linux-lbbdsa-tests.outputs.tag }}
+        run: |
+          VER_UNDERSCORE=$(echo "${TAG#v}" | tr '.' '_')
+          ZIP_NAME="TeleStreamBot_v${VER_UNDERSCORE}_Cpp23_TDLib_Win64.zip"
+          mkdir -p /tmp/release_stage/TeleStreamBot-Cpp23-TDLib
+          rsync -a --exclude='.git' --exclude='build' --exclude='logs' --exclude='tsb_linux' \
+            --exclude='test_tsb_cpp' --exclude='*.bak' --exclude='tests/mock_tdlib_dc/libmock_tdjson.so' \
+            ./ /tmp/release_stage/TeleStreamBot-Cpp23-TDLib/
+          (cd /tmp/release_stage && zip -q -r "/tmp/$ZIP_NAME" TeleStreamBot-Cpp23-TDLib)
+          unzip -t -q "/tmp/$ZIP_NAME"
+          (cd /tmp && sha256sum "$ZIP_NAME" > SHA256SUMS.txt)
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          cat /tmp/SHA256SUMS.txt
+
+      - name: Publish Permanent GitHub Release (Unlimited Downloads, Never Expires)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux-lbbdsa-tests.outputs.tag }}
+          VER: ${{ needs.linux-lbbdsa-tests.outputs.version }}
+          ZIP_NAME: ${{ steps.pkg.outputs.zip_name }}
+          PATCH_HASH: ${{ needs.linux-lbbdsa-tests.outputs.patch_hash }}
+        run: |
+          ASSETS=("/tmp/$ZIP_NAME" "/tmp/SHA256SUMS.txt")
+          if [ -f /tmp/ci_evidence/lbbdsa_verification.log ]; then
+            ASSETS+=("/tmp/ci_evidence/lbbdsa_verification.log")
+          fi
+          if [ -f /tmp/ci_evidence/ci_verification_ui.png ]; then
+            ASSETS+=("/tmp/ci_evidence/ci_verification_ui.png")
+          fi
+
+          NOTES="## TeleStream Bot ${TAG} (${VER})
+
+          - **Includes patched Fair-Share 32 MiB \`tdjson.dll\`** (patch hash \`${PATCH_HASH}\`, cached permanently in \`tdlib-cache\`).
+          - **Linux C++23 Unit Tests (11/11) & GitHub Sync Tests (5/5):** PASSED.
+          - **Live Isolated Mock-DC LBBDSA Verification:** PASSED (8/8 simultaneous Fair-Share upload, strict Batch-of-8 barrier, 16/16 completed, 0 lingering processes after teardown).
+          - **Permanent GitHub Release:** Direct unlimited downloads with \`SHA256SUMS.txt\`, \`lbbdsa_verification.log\`, and \`ci_verification_ui.png\` attached.
+
+          \`\`\`
+          $(cat /tmp/SHA256SUMS.txt)
+          \`\`\`"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "TeleStream Bot $TAG (Fair-Share 32 MiB Win64)" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "TeleStream Bot $TAG (Fair-Share 32 MiB Win64)" \
+              --notes "$NOTES" \
+              --latest
+          fi
