@@ -97,6 +97,7 @@ jobs:
               "BOT_TOKEN=123:MOCK\n"
               "PORT=18099\n"
               "GUI=0\n"
+              "USERBOT_ENABLED=true\n"
               "USERBOT_ENABLE_MUTATIONS=true\n"
               "USERBOT_ALLOWED_CHATS=-1001792163365\n"
               "USERBOT_SESSION_NAME=userbot\n"
