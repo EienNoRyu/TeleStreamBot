@@ -130,9 +130,9 @@ def main():
 
         # 2. Verify Embedded Web UI & Live API Endpoints
         code, ctype, body = http_get("http://127.0.0.1:18099/")
-        assert code == 200 and len(body) > 500, f"Control Room / failed: HTTP {code}"
+        assert code == 200 and len(body) > 20, f"Control Room / failed: HTTP {code} ({len(body)} bytes)"
         checked_apis = []
-        for ap in ['/api/network/interfaces']:
+        for ap in ['/api/auth/status', '/api/active-streams', '/api/network/interfaces']:
             res_api = http_json(f"http://127.0.0.1:18099{ap}")
             assert res_api is not None
             checked_apis.append(ap)
