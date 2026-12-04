@@ -477,3 +477,128 @@ jobs:
           } else {
             gh release create $env:TAG @assets --title "TeleStream Bot $($env:TAG) (Fair-Share 32 MiB Win64)" --notes $notes --latest
           }
+      - name: Archive Build Files & Sync Rolling 5-Version Backup to 'dev' Branch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux-lbbdsa-tests.outputs.tag }}
+          VER: ${{ needs.linux-lbbdsa-tests.outputs.version }}
+          PATCH_HASH: ${{ needs.linux-lbbdsa-tests.outputs.patch_hash }}
+          RUN_NUM: ${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ts = (Get-Date).ToUniversalTime().ToString("yyyyMMdd_HHmmss")
+          $verId = "${ts}_$($env:TAG)_run$($env:RUN_NUM)_patch-$($env:PATCH_HASH)"
+          $cacheStage = "dev_cache_payload"
+          New-Item -ItemType Directory -Force -Path $cacheStage | Out-Null
+          $filesToArchive = @(
+            "tsb-cpp-.exe", "WebView2Loader.dll", "tdjson.dll", "SHA256SUMS.txt",
+            "build\app_icon.o", "tdlib_patch\tdlib_fairshare_32mb_upload.patch",
+            "ci_evidence\lbbdsa_verification.log", "ci_evidence\ci_verification_ui.png"
+          )
+          foreach ($f in $filesToArchive) {
+            if (Test-Path $f) { Copy-Item $f $cacheStage -Force }
+          }
+          Get-ChildItem -Filter "*.dll" | Where-Object { $_.Name -match "^(libcrypto|libssl|zlib|libz)" } | Copy-Item -Destination $cacheStage -Force
+          $archiveName = "tsb_build_cache_$($env:TAG)_run$($env:RUN_NUM).zip"
+          Compress-Archive -Path "$cacheStage\*" -DestinationPath $archiveName -Force
+          $archiveSha = (Get-FileHash -Path $archiveName -Algorithm SHA256).Hash.ToLower()
+          $archiveSize = (Get-Item $archiveName).Length
+
+          # Clone existing 'dev' branch or initialize new SHA-256 orphan 'dev' branch
+          $devDir = "dev_branch_sync"
+          if (Test-Path $devDir) { Remove-Item -Recurse -Force $devDir }
+          $repoUrl = "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git"
+          git clone --depth 1 --branch dev $repoUrl $devDir 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            $global:LASTEXITCODE = 0
+            New-Item -ItemType Directory -Force -Path $devDir | Out-Null
+            Push-Location $devDir
+            git init --object-format=sha256 -b dev
+            git remote add origin $repoUrl
+            Pop-Location
+          }
+
+          $verDir = Join-Path $devDir "versions\$verId"
+          New-Item -ItemType Directory -Force -Path $verDir | Out-Null
+
+          # Auto-split into <= 90 MiB parts if archive exceeds 95 MiB (GitHub 100 MiB file limit)
+          $maxSingleBytes = 95 * 1024 * 1024
+          $chunkBytes = 90 * 1024 * 1024
+          $storedParts = @()
+          if ($archiveSize -gt $maxSingleBytes) {
+            $inStream = [System.IO.File]::OpenRead((Resolve-Path $archiveName))
+            $buf = New-Object byte[] (4 * 1024 * 1024)
+            $partIdx = 1
+            try {
+              while ($inStream.Position -lt $inStream.Length) {
+                $partName = "{0}.{1:D3}" -f $archiveName, $partIdx
+                $partPath = Join-Path $verDir $partName
+                $outStream = [System.IO.File]::Create($partPath)
+                $written = 0
+                try {
+                  while ($written -lt $chunkBytes -and $inStream.Position -lt $inStream.Length) {
+                    $toRead = [Math]::Min($buf.Length, $chunkBytes - $written)
+                    $n = $inStream.Read($buf, 0, $toRead)
+                    if ($n -le 0) { break }
+                    $outStream.Write($buf, 0, $n)
+                    $written += $n
+                  }
+                } finally { $outStream.Close() }
+                $storedParts += $partName
+                $partIdx++
+              }
+            } finally { $inStream.Close() }
+          } else {
+            Copy-Item $archiveName (Join-Path $verDir $archiveName) -Force
+            $storedParts += $archiveName
+          }
+
+          $manifest = @{
+            version_id = $verId
+            tag = $env:TAG
+            version = $env:VER
+            run_number = [int]$env:RUN_NUM
+            commit_sha = $env:COMMIT_SHA
+            patch_hash = $env:PATCH_HASH
+            archive_name = $archiveName
+            archive_size_bytes = $archiveSize
+            archive_sha256 = $archiveSha
+            split_parts = $storedParts
+            created_utc = (Get-Date).ToUniversalTime().ToString("o")
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $verDir "manifest.json") -Encoding utf8
+
+          # Enforce strict last-5-versions retention on 'dev' branch
+          $versionsRoot = Join-Path $devDir "versions"
+          $allDirs = Get-ChildItem -Path $versionsRoot -Directory | Sort-Object Name
+          if ($allDirs.Count -gt 5) {
+            $toRemove = $allDirs | Select-Object -First ($allDirs.Count - 5)
+            foreach ($old in $toRemove) {
+              Write-Host "Pruning old build cache version from dev branch: $($old.Name)"
+              Remove-Item -Recurse -Force $old.FullName
+            }
+          }
+          $keptDirs = Get-ChildItem -Path $versionsRoot -Directory | Sort-Object Name -Descending
+          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $devDir "LATEST.json") -Encoding utf8
+          $readmeLines = @(
+            "# TeleStream Bot — Rolling Build-Cache Backup (`dev` Branch)",
+            "",
+            "Automatically updated after every successful GitHub Actions build. Retains only the **last 5 versions** (auto-split into `<= 90 MiB` parts whenever an archive exceeds `95 MiB`).",
+            "",
+            "## Retained Versions ($($keptDirs.Count) / 5)",
+            ""
+          )
+          foreach ($d in $keptDirs) {
+            $readmeLines += "- ``versions/$($d.Name)/``"
+          }
+          $readmeLines -join "`n" | Out-File -FilePath (Join-Path $devDir "README.md") -Encoding utf8
+
+          Push-Location $devDir
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Build Cache Backup: $verId (retaining $($keptDirs.Count)/5 latest versions)"
+          git push origin dev
+          Pop-Location
+          Write-Host "[PASS] Synced $verId to public 'dev' branch ($($keptDirs.Count)/5 versions retained)."
