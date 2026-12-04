@@ -31,8 +31,12 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       patch_hash: ${{ steps.meta.outputs.patch_hash }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 native git clone)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf ./* ./.[!.]* 2>/dev/null || true
+          git clone --depth 1 --branch "${{ github.ref_name }}" "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
 
       - name: Extract version & TDLib patch SHA-256 cache key
         id: meta
@@ -118,7 +122,6 @@ jobs:
               stdout=subprocess.PIPE,
               stderr=subprocess.STDOUT,
           )
-          shot_ok = False
           try:
               ready = False
               for _ in range(50):
@@ -168,7 +171,6 @@ jobs:
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20
                   )
                   if shot_path.is_file() and shot_path.stat().st_size > 1024:
-                      shot_ok = True
                       log(f"Captured live UI screenshot: {shot_path.name} ({shot_path.stat().st_size} bytes)")
                   else:
                       log(f"Headless Chrome screenshot skipped (rc={cp.returncode})")
@@ -244,8 +246,13 @@ jobs:
     needs: linux-lbbdsa-tests
     runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 native git clone)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Get-ChildItem -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          git clone --depth 1 --branch "${{ github.ref_name }}" "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git" .
 
       - name: Check permanent GitHub Release cache (`tdlib-cache`)
         id: check_cache
@@ -347,8 +354,12 @@ jobs:
     needs: [ linux-lbbdsa-tests, tdlib-permanent-cache ]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 native git clone)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf ./* ./.[!.]* 2>/dev/null || true
+          git clone --depth 1 --branch "${{ github.ref_name }}" "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" .
 
       - name: Cache MinGW-w64 & icon object
         uses: actions/cache@v4
