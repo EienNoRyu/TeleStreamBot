@@ -1,10 +1,11 @@
-# TeleStream Bot — Categorized Build-Cache Sub-Branches (dev/*)
+# TeleStream Bot — Categorized Build Cache Index (dev Branch)
 
-Every built component has its own dedicated rolling 5-version cache sub-branch (auto-split into <= 90 MiB parts when > 95 MiB):
+All categorized rolling 5-version Windows build caches live inside this single dev branch:
 
-| Sub-Branch | Category | Contents | Retention |
+| Folder | Category | Contents | Retention |
 | :--- | :--- | :--- | :---: |
-| dev/app-win64-build | Native Win64 App | 	sb-cpp-.exe, pp_icon.o, 	djson.dll, OpenSSL/zlib DLLs, WebView2Loader.dll, verification evidence | Last 5 versions |
-| dev/tdlib-msvc-obj | TDLib MSVC Build Objects | 	d_src/build incremental MSVC .obj/.lib/CMake files (split <= 90 MiB 7z volumes) for fast incremental TDLib rebuilds | Last 5 versions |
+| 	dlib-msvc-obj/ | TDLib MSVC Build Objects | 	d_src/build incremental MSVC .obj/.lib/CMake files (7z split <= 90 MiB) | Last 5 versions |
+| pp-win64-build/ | Native Win64 App Build | 	sb-cpp-.exe, pp_icon.o, 	djson.dll, OpenSSL/zlib DLLs, WebView2Loader.dll, 3 live UI screenshots & LBBDSA log | Last 5 versions |
+| index/ | Master Catalog | Auto-updated category index | Live |
 
-Last updated by Run #10 ($(v4.44.0) — $verId).
+Last updated by Run #13 ($(v4.44.0) — $verId).
