@@ -1,0 +1,12 @@
+{
+  "version_id": "20261204_094210_tdlib_v4.44.0_run10_patch-cdf8cc1f06cf",
+  "split_parts": [
+    "tdlib_msvc_obj_cdf8cc1f06cf.7z.001",
+    "tdlib_msvc_obj_cdf8cc1f06cf.7z.002"
+  ],
+  "run_number": 10,
+  "category": "tdlib-msvc-obj",
+  "tag": "v4.44.0",
+  "patch_hash": "cdf8cc1f06cf",
+  "created_utc": "2026-12-04T09:44:11.6506728Z"
+}
