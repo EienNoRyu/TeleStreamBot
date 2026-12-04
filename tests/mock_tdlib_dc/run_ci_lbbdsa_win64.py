@@ -281,14 +281,26 @@ def main():
         cdp.call("Page.enable")
         cdp.call("Runtime.enable")
 
+        # Verify backend Pseudo-Telegram channels & items endpoints first
+        chans = http_json("http://127.0.0.1:18099/api/channel-browser/channels")
+        seed_items = http_json("http://127.0.0.1:18099/api/channel-browser/items?chat_id=1792163365&limit=20")
+        log(f"[API] channels={len(chans) if isinstance(chans, list) else chans}, seeded_items={len(seed_items) if isinstance(seed_items, list) else seed_items}")
+
         # Wait for UI feed to load the seeded Pseudo-Telegram messages in Anime Abode Discussion Board
         feed_ok = False
-        for _ in range(50):
+        cnt = 0
+        for step in range(50):
             cnt = cdp.eval_js("""(() => {
-              const btn = document.querySelector('[data-tab="channel"], #tab-channel, button[onclick*="channel"]');
-              if (btn && !document.querySelector('#view-channel-browser.active')) btn.click();
-              const chatRow = document.querySelector('.tsb-chat-item[data-chat-id="1792163365"], .tsb-chat-item');
-              if (chatRow && document.querySelectorAll('.tg-msg-row').length === 0) chatRow.click();
+              const nav = document.querySelector('.nav-item[data-page="channel"]');
+              if (nav && !nav.classList.contains('active')) nav.click();
+              const sel = document.getElementById('channel-select');
+              if (sel && sel.options.length > 0 && String(sel.value) !== '1792163365') {
+                const hasOpt = Array.from(sel.options).some(o => String(o.value) === '1792163365');
+                if (hasOpt) {
+                  sel.value = '1792163365';
+                  sel.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              }
               return document.querySelectorAll('.tg-msg-row').length;
             })()""")
             if cnt and int(cnt) >= 4:
@@ -359,13 +371,13 @@ def main():
           await new Promise(r => setTimeout(r, 400));
           const dlg = document.getElementById('tsb-tg-dialog-bg');
           const isOpen = !!(dlg && dlg.classList.contains('open'));
-          // Click Anime Abode Archive target to execute forward!
-          const items = Array.from(document.querySelectorAll('#tsb-tg-dialog-bg .tsb-fwd-row, #tsb-tg-dialog-bg button, #tsb-tg-dialog-bg [data-chat-id]'));
+          // Click Anime Abode Archive target in #tsb-fwd-list and click #tsb-dlg-ok!
+          const items = Array.from(document.querySelectorAll('#tsb-fwd-list > div, #tsb-fwd-list button, #tsb-fwd-list [data-chat-id]'));
           const arch = items.find(el => (el.textContent || '').includes('Anime Abode Archive'));
           if (arch) arch.click();
-          await new Promise(r => setTimeout(r, 400));
-          const confirmBtn = Array.from(document.querySelectorAll('#tsb-tg-dialog-bg button')).find(b => /forward|send/i.test(b.textContent || ''));
-          if (confirmBtn) confirmBtn.click();
+          await new Promise(r => setTimeout(r, 300));
+          const confirmBtn = document.getElementById('tsb-dlg-ok');
+          if (confirmBtn && !confirmBtn.disabled) confirmBtn.click();
           await new Promise(r => setTimeout(r, 500));
           return { isOpen, foundArchive: !!arch, stillSelectedAfterMousedown: window.TSBSelection.orderedIds.length };
         })()""")
@@ -384,7 +396,7 @@ def main():
           btn.click();
           await new Promise(r => setTimeout(r, 350));
           const isOpen = !!(dlgBg && dlgBg.classList.contains('open'));
-          const confirmDel = Array.from(document.querySelectorAll('#tsb-tg-dialog-bg button')).find(b => /delete/i.test(b.textContent || '') && !/cancel/i.test(b.textContent || ''));
+          const confirmDel = document.getElementById('tsb-dlg-ok');
           if (confirmDel) confirmDel.click();
           await new Promise(r => setTimeout(r, 600));
           return { isOpen, confirmed: !!confirmDel };
