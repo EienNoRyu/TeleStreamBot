@@ -45,7 +45,7 @@ def capture_shot(browser: str, url: str, out_path: Path, log):
     cp = subprocess.run(
         [
             browser, "--headless=new", "--disable-gpu",
-            "--window-size=1280,820", "--virtual-time-budget=3500",
+            "--window-size=1280,820",
             f"--screenshot={out_path}", url,
         ],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
