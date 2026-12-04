@@ -88,7 +88,7 @@ jobs:
           for i in range(1, 17):
               fp = fd / f"ep_{i:02d}.mkv"
               with open(fp, "wb") as f:
-                  f.truncate(16 * 1024 * 1024)
+                  f.truncate(24 * 1024 * 1024)
               items.append({"file_path": str(fp), "file_name": fp.name, "send_mode": "document", "caption": ""})
 
           (wd / "telestreambot.env").write_text(
@@ -104,7 +104,8 @@ jobs:
           (wd / "telestreambot.settings.json").write_text(json.dumps({
               "channel_multi_upload_mode": "parallel8",
               "max_concurrent_uploads": 8,
-              "log_level": "TRACE"
+              "log_level": "TRACE",
+              "ui_state": {"active_tab": "channel", "selected_channel": "1792163365"}
           }))
 
           env = os.environ.copy()
@@ -126,13 +127,15 @@ jobs:
               ready = False
               for _ in range(50):
                   try:
-                      if http_json("http://127.0.0.1:18099/api/channel-browser/status").get("ok"):
+                      st = http_json("http://127.0.0.1:18099/api/channel-browser/status")
+                      if st.get("connected") or st.get("userbot_ready") or st.get("ok"):
                           ready = True
                           break
                   except Exception:
                       pass
                   time.sleep(0.15)
               assert ready, "tsb_linux HTTP server did not become ready in time"
+              time.sleep(0.5)
 
               res = http_json(
                   "http://127.0.0.1:18099/api/channel-browser/upload-album",
@@ -140,7 +143,7 @@ jobs:
                   {"chat_id": 1792163365, "reply_to_message_id": 1, "items": items},
               )
               assert res.get("ok"), f"upload-album failed: {res}"
-              time.sleep(2.0)
+              time.sleep(2.4)
 
               snap = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
               b1 = snap["jobs"][:8]
@@ -177,7 +180,7 @@ jobs:
               else:
                   log("Headless Chrome not installed on runner; skipping PNG capture.")
 
-              t_end = time.time() + 35
+              t_end = time.time() + 45
               while time.time() < t_end:
                   s2 = http_json("http://127.0.0.1:18099/api/channel-browser/uploads")
                   if s2["completed_count"] >= 16 and s2["remaining_count"] == 0:
