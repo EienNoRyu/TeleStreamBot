@@ -125,7 +125,7 @@ jobs:
           retention-days: 1
           path: |
             lbbdsa_verification.log
-            ci_verification_ui.png
+            ci_shot_*.png
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
@@ -197,10 +197,10 @@ jobs:
           }
           $repoUrl = "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git"
           $tmpDev = "dev_tdlib_restore"
-          git clone --depth 1 --branch dev/tdlib-msvc-obj $repoUrl $tmpDev 2>$null
-          if ($LASTEXITCODE -eq 0 -and (Test-Path "$tmpDev\LATEST.json")) {
-            $meta = Get-Content "$tmpDev\LATEST.json" -Raw | ConvertFrom-Json
-            $verDir = Join-Path $tmpDev "versions\$($meta.version_id)"
+          git clone --depth 1 --branch dev $repoUrl $tmpDev 2>$null
+          if ($LASTEXITCODE -eq 0 -and (Test-Path "$tmpDev\tdlib-msvc-obj\LATEST.json")) {
+            $meta = Get-Content "$tmpDev\tdlib-msvc-obj\LATEST.json" -Raw | ConvertFrom-Json
+            $verDir = Join-Path $tmpDev "tdlib-msvc-obj\versions\$($meta.version_id)"
             $firstPart = Get-ChildItem $verDir -Filter "*.7z*" | Sort-Object Name | Select-Object -First 1
             if ($firstPart) {
               Write-Host "Restoring MSVC incremental build cache from dev/tdlib-msvc-obj ($($meta.version_id))..."
@@ -286,16 +286,16 @@ jobs:
           $verId = "${ts}_tdlib_${env:TAG}_run${env:RUN_NUM}_patch-${env:PATCH_HASH}"
           $repoUrl = "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git"
           $devDir = "dev_tdlib_sync"
-          git clone --depth 1 --branch dev/tdlib-msvc-obj $repoUrl $devDir 2>$null
+          git clone --depth 1 --branch dev $repoUrl $devDir 2>$null
           if ($LASTEXITCODE -ne 0) {
             $global:LASTEXITCODE = 0
             New-Item -ItemType Directory -Force -Path $devDir | Out-Null
             Push-Location $devDir
-            git init --object-format=sha256 -b dev/tdlib-msvc-obj
+            git init --object-format=sha256 -b dev
             git remote add origin $repoUrl
             Pop-Location
           }
-          $verDir = Join-Path $devDir "versions\$verId"
+          $verDir = Join-Path $devDir "tdlib-msvc-obj\versions\$verId"
           New-Item -ItemType Directory -Force -Path $verDir | Out-Null
           # Compress MSVC incremental build objects (excluding huge debug PDB/ILK symbols) into <=90 MiB split 7z volumes
           $outBase = Join-Path $verDir "tdlib_msvc_obj_$($env:PATCH_HASH).7z"
@@ -311,19 +311,19 @@ jobs:
             created_utc = (Get-Date).ToUniversalTime().ToString("o")
           }
           $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $verDir "manifest.json") -Encoding utf8
-          $versionsRoot = Join-Path $devDir "versions"
+          $versionsRoot = Join-Path $devDir "tdlib-msvc-obj\versions"
           $allDirs = Get-ChildItem -Path $versionsRoot -Directory | Sort-Object Name
           if ($allDirs.Count -gt 5) {
             $allDirs | Select-Object -First ($allDirs.Count - 5) | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
           }
           $keptDirs = Get-ChildItem -Path $versionsRoot -Directory | Sort-Object Name -Descending
-          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $devDir "LATEST.json") -Encoding utf8
+          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $devDir "tdlib-msvc-obj\LATEST.json") -Encoding utf8
           Push-Location $devDir
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "TDLib MSVC Build Cache: $verId ($($keptDirs.Count)/5 retained)"
-          git push origin dev/tdlib-msvc-obj
+          git commit -m "dev/tdlib-msvc-obj: $verId ($($keptDirs.Count)/5 retained)"
+          git push origin dev
           Pop-Location
           Write-Host "[PASS] Archived MSVC intermediate build objects ($($parts.Count) split parts) to dev/tdlib-msvc-obj."
 
@@ -427,7 +427,7 @@ jobs:
         run: |
           $assets = @($env:ZIP_NAME, "SHA256SUMS.txt")
           if (Test-Path "ci_evidence\lbbdsa_verification.log") { $assets += "ci_evidence\lbbdsa_verification.log" }
-          if (Test-Path "ci_evidence\ci_verification_ui.png") { $assets += "ci_evidence\ci_verification_ui.png" }
+          Get-ChildItem "ci_evidence" -Filter "ci_shot_*.png" -ErrorAction SilentlyContinue | ForEach-Object { $assets += $_.FullName }
           $shaLine = (Get-Content SHA256SUMS.txt -Raw).Trim()
           $notes = @(
             "## TeleStream Bot $($env:TAG) ($($env:VER))",
@@ -450,7 +450,7 @@ jobs:
             gh release create $env:TAG @assets --title "TeleStream Bot $($env:TAG) (Fair-Share 32 MiB Win64)" --notes $notes --latest
           }
 
-      - name: Archive Win64 App Build Files to Categorized Sub-Branch `dev/app-win64-build` & Update `dev/index` (Last 5 Versions)
+      - name: Archive Win64 App Build Files to Single 'dev' Branch (`app-win64-build/` & `index/`, Last 5 Versions)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -467,11 +467,12 @@ jobs:
           $filesToArchive = @(
             "tsb-cpp-.exe", "WebView2Loader.dll", "tdjson.dll", "SHA256SUMS.txt",
             "build\app_icon.o", "tdlib_patch\tdlib_fairshare_32mb_upload.patch",
-            "ci_evidence\lbbdsa_verification.log", "ci_evidence\ci_verification_ui.png"
+            "ci_evidence\lbbdsa_verification.log"
           )
           foreach ($f in $filesToArchive) {
             if (Test-Path $f) { Copy-Item $f $cacheStage -Force }
           }
+          Get-ChildItem "ci_evidence" -Filter "ci_shot_*.png" -ErrorAction SilentlyContinue | Copy-Item -Destination $cacheStage -Force
           Get-ChildItem -Filter "*.dll" | Where-Object { $_.Name -match "^(libcrypto|libssl|zlib|libz)" } | Copy-Item -Destination $cacheStage -Force
           $archiveName = "tsb_app_win64_$($env:TAG)_run$($env:RUN_NUM).zip"
           Compress-Archive -Path "$cacheStage\*" -DestinationPath $archiveName -Force
@@ -479,17 +480,17 @@ jobs:
           $archiveSize = (Get-Item $archiveName).Length
 
           $repoUrl = "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git"
-          $devDir = "dev_app_sync"
-          git clone --depth 1 --branch dev/app-win64-build $repoUrl $devDir 2>$null
+          $devDir = "dev_branch_sync"
+          git clone --depth 1 --branch dev $repoUrl $devDir 2>$null
           if ($LASTEXITCODE -ne 0) {
             $global:LASTEXITCODE = 0
             New-Item -ItemType Directory -Force -Path $devDir | Out-Null
             Push-Location $devDir
-            git init --object-format=sha256 -b dev/app-win64-build
+            git init --object-format=sha256 -b dev
             git remote add origin $repoUrl
             Pop-Location
           }
-          $verDir = Join-Path $devDir "versions\$verId"
+          $verDir = Join-Path $devDir "app-win64-build\versions\$verId"
           New-Item -ItemType Directory -Force -Path $verDir | Out-Null
 
           $maxSingleBytes = 95 * 1024 * 1024
@@ -536,50 +537,37 @@ jobs:
             created_utc = (Get-Date).ToUniversalTime().ToString("o")
           }
           $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $verDir "manifest.json") -Encoding utf8
-          $versionsRoot = Join-Path $devDir "versions"
+          $versionsRoot = Join-Path $devDir "app-win64-build\versions"
           $allDirs = Get-ChildItem -Path $versionsRoot -Directory | Sort-Object Name
           if ($allDirs.Count -gt 5) {
             $allDirs | Select-Object -First ($allDirs.Count - 5) | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
           }
           $keptDirs = Get-ChildItem -Path $versionsRoot -Directory | Sort-Object Name -Descending
-          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $devDir "LATEST.json") -Encoding utf8
-          Push-Location $devDir
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "Win64 App Build Cache: $verId ($($keptDirs.Count)/5 retained)"
-          git push origin dev/app-win64-build
-          Pop-Location
+          $manifest | ConvertTo-Json -Depth 4 | Out-File -FilePath (Join-Path $devDir "app-win64-build\LATEST.json") -Encoding utf8
 
-          # Update master categorized index branch `dev/index`
-          $idxDir = "dev_index_sync"
-          git clone --depth 1 --branch dev/index $repoUrl $idxDir 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            $global:LASTEXITCODE = 0
-            New-Item -ItemType Directory -Force -Path $idxDir | Out-Null
-            Push-Location $idxDir
-            git init --object-format=sha256 -b dev/index
-            git remote add origin $repoUrl
-            Pop-Location
-          }
+          # Update categorized `index/` folder inside the same `dev` branch
+          $idxDir = Join-Path $devDir "index"
+          New-Item -ItemType Directory -Force -Path $idxDir | Out-Null
           $idxReadme = @(
-            "# TeleStream Bot — Categorized Build-Cache Sub-Branches (`dev/*`)",
+            "# TeleStream Bot — Categorized Build Cache Index (`dev` Branch)",
             "",
-            "Every built component has its own dedicated rolling 5-version cache sub-branch (auto-split into `<= 90 MiB` parts when `> 95 MiB`):",
+            "All categorized rolling 5-version Windows build caches live inside this single `dev` branch:",
             "",
-            "| Sub-Branch | Category | Contents | Retention |",
+            "| Folder | Category | Contents | Retention |",
             "| :--- | :--- | :--- | :---: |",
-            "| `dev/app-win64-build` | Native Win64 App | `tsb-cpp-.exe`, `app_icon.o`, `tdjson.dll`, OpenSSL/zlib DLLs, `WebView2Loader.dll`, verification evidence | Last 5 versions |",
-            "| `dev/tdlib-msvc-obj` | TDLib MSVC Build Objects | `td_src/build` incremental MSVC `.obj`/`.lib`/CMake files (split `<= 90 MiB` 7z volumes) for fast incremental TDLib rebuilds | Last 5 versions |",
+            "| `tdlib-msvc-obj/` | TDLib MSVC Build Objects | `td_src/build` incremental MSVC `.obj`/`.lib`/CMake files (`7z` split `<= 90 MiB`) | Last 5 versions |",
+            "| `app-win64-build/` | Native Win64 App Build | `tsb-cpp-.exe`, `app_icon.o`, `tdjson.dll`, OpenSSL/zlib DLLs, `WebView2Loader.dll`, 3 live UI screenshots & LBBDSA log | Last 5 versions |",
+            "| `index/` | Master Catalog | Auto-updated category index | Live |",
             "",
             "Last updated by Run #$($env:RUN_NUM) (`$($env:TAG)` — `$verId`)."
           ) -join "`n"
           $idxReadme | Out-File -FilePath (Join-Path $idxDir "README.md") -Encoding utf8
-          Push-Location $idxDir
+
+          Push-Location $devDir
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Update dev/index catalog for $verId"
-          git push origin dev/index
+          git commit -m "dev/app-win64-build & index: $verId ($($keptDirs.Count)/5 retained)"
+          git push origin dev
           Pop-Location
-          Write-Host "[PASS] Synced dev/app-win64-build ($($keptDirs.Count)/5 retained) and dev/index!"
+          Write-Host "[PASS] Updated single 'dev' branch (app-win64-build/: $($keptDirs.Count)/5 retained, tdlib-msvc-obj/ preserved, index/ updated)."
