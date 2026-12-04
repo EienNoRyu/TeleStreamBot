@@ -230,9 +230,15 @@ std::string extract_input_file_path(const json& obj) {
 
 } // namespace
 
+#ifdef _WIN32
+#define TSB_EXPORT __declspec(dllexport)
+#else
+#define TSB_EXPORT
+#endif
+
 extern "C" {
 
-int td_create_client_id() {
+TSB_EXPORT int td_create_client_id() {
     auto& st = state();
     int cid = st.next_cid.fetch_add(1);
     std::lock_guard<std::mutex> lk(st.mu);
@@ -244,7 +250,7 @@ int td_create_client_id() {
     return cid;
 }
 
-const char* td_execute(const char* request) {
+TSB_EXPORT const char* td_execute(const char* request) {
     auto& st = state();
     json req;
     try { req = json::parse(request ? request : "{}"); } catch (...) { req = json::object(); }
@@ -257,7 +263,7 @@ const char* td_execute(const char* request) {
     return tls_exec_buf.c_str();
 }
 
-void td_send(int cid, const char* request) {
+TSB_EXPORT void td_send(int cid, const char* request) {
     auto& st = state();
     json req;
     try { req = json::parse(request ? request : "{}"); } catch (...) { return; }
@@ -431,7 +437,7 @@ void td_send(int cid, const char* request) {
     reply({{"@type", "ok"}});
 }
 
-const char* td_receive(double timeout) {
+TSB_EXPORT const char* td_receive(double timeout) {
     auto& st = state();
     std::unique_lock<std::mutex> lk(st.mu);
     if (st.out_q.empty()) {
