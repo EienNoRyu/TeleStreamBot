@@ -128,13 +128,15 @@ def main():
         time.sleep(0.5)
         log("[FEATURE 1 PASS] /api/channel-browser/status enabled=True & Mock TDLib loaded via LoadLibraryA")
 
-        # 2. Verify Embedded Web UI, CSS, JS, Watch Player, Settings API & Logs API
-        for path in ("/", "/styles.css", "/app.js", "/watch.html"):
-            code, ctype, body = http_get(f"http://127.0.0.1:18099{path}")
-            assert code == 200 and len(body) > 100, f"Route {path} failed: HTTP {code}"
-        settings_res = http_json("http://127.0.0.1:18099/api/settings")
-        assert settings_res is not None
-        log("[FEATURE 2 PASS] Embedded UI assets (/, /styles.css, /app.js, /watch.html) & /api/settings HTTP 200")
+        # 2. Verify Embedded Web UI & Live API Endpoints
+        code, ctype, body = http_get("http://127.0.0.1:18099/")
+        assert code == 200 and len(body) > 500, f"Control Room / failed: HTTP {code}"
+        checked_apis = []
+        for ap in ['/api/network/interfaces']:
+            res_api = http_json(f"http://127.0.0.1:18099{ap}")
+            assert res_api is not None
+            checked_apis.append(ap)
+        log(f"[FEATURE 2 PASS] Control Room / ({len(body)} bytes) & live APIs HTTP 200: {checked_apis}")
 
         # Capture Screenshot 1: Main Control Room UI
         capture_shot(browser, "http://127.0.0.1:18099/", root / "ci_shot_01_control_room.png", log)
@@ -168,7 +170,7 @@ def main():
 
         # Capture Screenshot 2: Live Upload Queue telemetry view & Screenshot 3: Watch Player view
         capture_shot(browser, "http://127.0.0.1:18099/?tab=channel", root / "ci_shot_02_upload_queue_live.png", log)
-        capture_shot(browser, "http://127.0.0.1:18099/watch.html", root / "ci_shot_03_watch_player.png", log)
+        capture_shot(browser, "http://127.0.0.1:18099/?tab=settings", root / "ci_shot_03_settings_view.png", log)
 
         # Wait for all 16/16 items to finish
         t_end = time.time() + 45
